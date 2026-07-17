@@ -1,0 +1,60 @@
+---
+title: "FASTQ"
+format: html
+editor: visual
+---
+
+## Controle de qualidade de dados de sequenciamento
+
+## fastqcr para auxiliar no QC das reads obtidas
+
+FastQC é um programa desenvolvido por Simon Andrews no Babraham Institute, é a ferramenta mais utilizada para acessar e avaliar a qualidade das sequencias obtidas de sequencimento de RNA e DNA.
+
+Quando utilizado, esse programa gera para cada amostra, um html e um arquivo 'zip', os quais contem um arquivo chamado fastqc_data.txt e summary.txt.
+
+Se você tem centenas, ou mesmo milhares de amostras, você não vai abrir cada página html, você precisa de uma forma para visualizar todas elas agregadas.
+
+O pacote **fastqcr** (<https://rpkgs.datanovia.com/fastqcr/>) pode auxiliar nisso.
+
+```{r}
+install.packages("fastqcr")
+#or
+
+if(!require(devtools)) install.packages("devtools")
+devtools::install_github("kassambara/fastqcr")
+
+
+library("fastqcr")
+
+```
+
+Vamos otimizar e seguir o exemplo do próprio pacote:
+
+```{r}
+# Aggregating Multiple FastQC Reports into a Data Frame 
+
+# Demo QC directory containing zipped FASTQC reports
+qc.dir <- system.file("fastqc_results", package = "fastqcr")
+qc <- qc_aggregate(qc.dir)
+qc
+```
+
+Um fastQC de uma amostra
+
+```{r}
+# Building One-Sample QC Reports (+ Interpretation)
+#%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+qc.file <- system.file("fastqc_results", "S1_fastqc.zip", package = "fastqcr")
+qc_report(qc.file, result.file = "one-sample-report",
+          interpret = TRUE)
+
+```
+
+Multiplas amostras
+
+```{r}
+
+# Building Multi QC Reports
+#%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+qc_report(qc.dir, result.file = "multi-qc-report" )
+```

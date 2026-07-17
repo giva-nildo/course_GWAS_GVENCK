@@ -1,0 +1,122 @@
+---
+title: "Manipulando vcf no programa R e organizando a matriz de SNPs que sera utilizada"
+format: html
+editor: visual
+---
+
+## Manipulando arquivos vcf no programa R
+
+vcfR é um pacote utilizado para visualizar, e permitir a manipulação de arquivos .vcf no ambiente R
+
+```{r}
+install.packages("vcfR")
+library(vcfR, verbose = F)
+
+vcf <- read.vcfR("C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia1/Dia1_final/SNPs.full.gwas.updated.sorted.vcf"
+                 , verbose = T)
+
+chrom <- create.chromR(vcf=vcf)
+plot(chrom)
+chrom <- masker(chrom, min_QUAL = 1, min_DP = 10, max_DP = 8000, min_MQ = 59.9,  max_MQ = 60.1)
+plot(chrom)
+chromoqc(chrom, dp.alpha=20)
+```
+
+Os campos do arquivo .vcf:
+
+```{r}
+# Versão do VCF
+vcf@meta[grep("fileformat", vcf@meta)]
+
+# Campos FORMAT disponíveis
+unique(vcf@gt[, 1]) 
+
+# Primeiros genótipos
+vcf@gt[1:5, 1:5]
+
+# REF e ALT
+head(vcf@fix[, c("CHROM", "POS", "REF", "ALT", "QUAL", "FILTER")])
+
+```
+
+Apesar de ser possivel (com algumas adaptações) manipular o vcf no R, é recomendado que isso seja realizado utilizando o VCFtools ou o BCFtools.
+
+Podemos contudo, utilizar o GWASpoly para realizar uma breve filtragem nos dados, desde que não seja um arquivo extenso:
+
+```{r}
+
+devtools::install_github("jendelman/GWASpoly", build_vignettes=FALSE)
+
+library(GWASpoly)
+
+#deve trazer o caminho do arquivo vcf
+vcf_file <- "C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia1/Dia1_final/SNPs.full.gwas.updated.sorted.vcf"
+
+# o nome do arquivo csv a ser gerado:
+geno_file <- "C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia1/Dia1_final/geno_hap.csv"
+
+VCF2dosage(
+  VCF.file = vcf_file,
+  dosage.file = geno_file,
+  geno.code = "GT",
+  ploidy = 2, #ploidia
+  samples = NULL, #Selecionar samples especificas?
+  min.DP = 10, # profundidade minima do genotipo
+  max.missing = 0.10, #max de genotipo perdido
+  min.minor = 0.05 #menor frequencia alelica permitida
+)
+```
+
+Agora temos um arquivo csv em formato similar a um HapMap (Haplotype Map):
+
+```{r}
+geno <- read.csv("C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia1/Dia1_final/geno_hap.csv")
+
+str(geno)
+```
+
+Verificar marcadores duplicados
+
+```{r}
+#Verificar marcadores duplicados
+sum(duplicated(geno$Marker))
+```
+
+Alterar os nomes dos amostras:
+
+```{r}
+# Conferir nomes atuais
+colnames(geno)[1:15]
+
+# Identificar colunas dos individuos
+geno_cols <- 6:ncol(geno)
+
+# Guardar nomes antigos
+old_names <- colnames(geno)[geno_cols]
+
+# Extrair somente GXXX
+new_names <- sub("^(G[0-9]+).*", "\\1", old_names)
+
+# Conferir antes de substituir
+data.frame(
+  old_names = old_names[1:10],
+  new_names = new_names[1:10]
+)
+```
+
+Substituir:
+
+```{r}
+colnames(geno)[geno_cols] <- new_names
+
+#Verificar se ha nomes duplicados
+sum(duplicated(colnames(geno)))
+```
+
+E salvar ...
+
+```{r}
+writexl::write_xlsx(geno, "C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia2/geno_dia2.xlsx")
+
+write_csv(geno, "C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia2/geno_dia2.csv")
+```

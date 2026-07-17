@@ -1,0 +1,7 @@
+"0","#Verificar marcadores duplicados
+sum(duplicated(geno$Marker))
+"
+"1","[1]"
+"1"," 0"
+"1","
+"

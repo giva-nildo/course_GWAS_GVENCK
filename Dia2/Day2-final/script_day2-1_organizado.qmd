@@ -1,0 +1,704 @@
+---
+title: "Dia 2 - Organização da matriz genotípica, estrutura populacional e GWAS simples"
+format: html
+editor: visual
+---
+
+## Organização geral do Dia 2
+
+Vamos partir de uma matriz de dosagem SNP já obtida a partir do VCF (Pelikan and Goldman, 2025) e preparar os arquivos necessários para as análises seguintes: controle de qualidade, matriz genotípica, mapa dos SNPs, planilha fenotípica, PCA, matriz de parentesco e um exemplo simples de GWAS.
+
+A ideia geral é:
+
+``` text
+VCF -> filtros -> matriz de dosagem -> matriz indivíduo x marcador -> PCA / kinship -> GWAS
+```
+
+Ao final deste script, teremos os seguintes arquivos organizados na pasta `data/`:
+
+``` text
+data/geno_numeric.csv
+data/map.csv
+data/phenotype.csv
+data/pca.csv
+data/kinship.csv
+data/lambda_comparison_gwas.csv
+```
+
+> Ajuste os caminhos dos arquivos de entrada conforme a pasta usada no seu computador.
+
+```{r setup}
+library(readxl)
+library(dplyr)
+library(AGHmatrix)
+
+# Pasta de saída
+dir.create("data", showWarnings = FALSE)
+
+```
+
+### Como interpretar a dosagem? {.unnumbered}
+
+Para uma espécie diploide, a dosagem geralmente varia de 0 a 2:
+
+``` text
+0 = homozigoto para o alelo referência
+1 = heterozigoto
+2 = homozigoto para o alelo alternativo
+```
+
+Para uma espécie tetraploide, a dosagem pode variar de 0 a 4:
+
+``` text
+0 = ausência do alelo alternativo
+1 = simplex
+2 = duplex
+3 = triplex
+4 = quadruplex
+```
+
+## 1. Importando a matriz de SNPs
+
+A matriz `geno` deve conter as informações dos marcadores nas primeiras colunas e as dosagens dos indivíduos nas colunas seguintes.
+
+Neste exemplo, assumimos que as cinco primeiras colunas são metadados dos SNPs, similar com o formato HapMap:
+
+``` text
+Marker | Chrom | Position | REF | ALT | indivíduos...
+```
+
+```{r importar-genotipo}
+geno <- read_xlsx("C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia2/geno_dia2.xlsx")
+geno <- as.data.frame(geno)
+
+# Colunas com informação do marcador
+marker_cols <- c("Marker", "Chrom", "Position", "REF", "ALT")
+
+# Colunas dos indivíduos/amostras
+sample_cols <- setdiff(colnames(geno), marker_cols)
+
+# Conferência inicial
+dim(geno)
+
+```
+
+## 2. Checando a qualidade dos marcadores e amostras
+
+Antes de usar os SNPs em PCA, parentesco ou GWAS, precisamos avaliar pelo menos três pontos:
+
+1.  **missing por marcador**: proporção de genótipos ausentes em cada SNP;
+2.  **missing por amostra**: proporção de SNPs ausentes em cada indivíduo;
+3.  **MAF**: frequência do alelo menos frequente.
+
+```{r funcoes-qc}
+# Função para calcular MAF a partir de dosagem alélica
+calc_maf_dosage <- function(x, ploidy = 2) {
+  x <- as.numeric(x)
+  x <- x[!is.na(x)]
+  if (length(x) == 0) return(NA_real_)
+  p_alt <- mean(x) / ploidy
+  min(p_alt, 1 - p_alt)
+}
+
+# Matriz temporária apenas com as dosagens
+M_raw <- geno[, sample_cols]
+M_raw <- as.data.frame(lapply(M_raw, function(x) as.numeric(as.character(x))))
+
+# Missing por marcador
+missing_marker <- rowMeans(is.na(M_raw))
+
+# Missing por amostra
+missing_sample <- colMeans(is.na(M_raw))
+
+# MAF por marcador
+maf_marker <- apply(M_raw, 1, calc_maf_dosage)
+
+qc_marker <- data.frame(
+  Marker = geno$Marker,
+  Chrom = geno$Chrom,
+  Position = geno$Position,
+  Missing = missing_marker,
+  MAF = maf_marker,
+  stringsAsFactors = FALSE
+)
+
+qc_sample <- data.frame(
+  Sample = sample_cols,
+  Missing = missing_sample,
+  stringsAsFactors = FALSE
+)
+
+head(qc_marker)
+head(qc_sample)
+```
+
+```{r graficos-qc}
+par(mfrow = c(1, 3))
+
+hist(qc_marker$MAF,
+     breaks = 30,
+     main = "Distribuição da MAF",
+     xlab = "MAF")
+
+hist(qc_marker$Missing,
+     breaks = 30,
+     main = "Missing por marcador",
+     xlab = "Proporção de missing")
+
+hist(qc_sample$Missing,
+     breaks = 30,
+     main = "Missing por amostra",
+     xlab = "Proporção de missing")
+
+par(mfrow = c(1, 1))
+```
+
+## 3. Aplicando filtros simples #Realizado pelos autores
+
+Nesta etapa, aplicamos filtros didáticos de missing e MAF. No conjunto de dados usado esses filtros já foi realizado pelos autores. Ainda assim, o bloco abaixo é importante para mostrar a lógica do controle de qualidade.
+
+No Artigo, essa filtragem foi realizada no Bcftools, considerando "only bi-allelic SNPs, excluding multi-allelic SNPs and indels, with a read depth of 10 for at least 90% of the samples and no missing data."
+
+Os limiares devem ser escolhidos de acordo com a espécie, plataforma de genotipagem, tamanho amostral, ploidia, profundidade de leitura e objetivo da análise.
+
+```{r aplicar-filtros-snp}
+# Limiares didáticos
+max_missing_marker <- 0.10 #Proposed 0.1
+max_missing_sample <- 0.20 #proposed 0.2
+min_maf <- 0.05 #proposed 0.05
+
+
+# Marcadores e amostras aprovados
+keep_marker <- qc_marker$Missing <= max_missing_marker & qc_marker$MAF >= min_maf
+keep_sample <- qc_sample$Missing <= max_missing_sample
+
+# Aplicar os filtros
+geno_filt <- geno[keep_marker, c(marker_cols, qc_sample$Sample[keep_sample])]
+
+# Atualizar colunas dos indivíduos após filtro
+sample_cols_filt <- qc_sample$Sample[keep_sample]
+
+cat("SNPs antes do filtro:", nrow(geno), "\n")
+cat("SNPs após o filtro:", nrow(geno_filt), "\n")
+cat("Amostras antes do filtro:", length(sample_cols), "\n")
+cat("Amostras após o filtro:", length(sample_cols_filt), "\n")
+```
+
+> Outra possibilidade é usar pacotes específicos para preparo de SNPs, como `snpReady`. Aqui os passos foram feitos de forma explícita somente para fins didáticos.
+
+```{r pacote-snpready, eval=FALSE}
+# install.packages("devtools")
+# library(devtools)
+# install_github("italo-granato/snpReady")
+# library(snpReady)
+```
+
+## 4. Imputação dos genótipos ausentes
+
+Para PCA e matriz de parentesco\*, não podemos ter `NA` na matriz genotípica. Uma solução didática simples é substituir valores ausentes pela média da dosagem daquele marcador.
+
+A imputação deve considerar a espécie, ploidia, densidade de marcadores, profundidade de leitura e qualidade dos dados.
+
+O proprio GAPIT pode imputar os valores (SNP.impute = "Major", "Minor", "Middle"), contudo, em algumas situações tem dificultado as análises, aqui será considera a imputação através da média realizada antes de "rodar" o GAPIT.
+
+```{r imputacao-media}
+#vamos excluir o que não vamos mais usar:
+rm(M_raw)
+rm(qc_marker)
+rm(qc_sample)
+
+# Matriz marcador x indivíduo
+
+M <- geno[, colnames(geno[,6:231])]
+M <- as.data.frame(lapply(M, function(x) as.numeric(as.character(x))))
+rownames(M) <- geno$Marker
+
+# Converter para matriz numérica
+M_imp <- as.matrix(M)
+storage.mode(M_imp) <- "numeric"
+
+# Imputar por marcador: cada linha = um SNP
+for (i in seq_len(nrow(M_imp))) {
+  media_snp <- mean(M_imp[i, ], na.rm = TRUE)
+M_imp[i, is.na(M_imp[i, ])] <- media_snp
+}
+
+M_imp <- round(M_imp, 0) #apenas arredondando os valores
+
+# Conferir se ainda há valores ausentes
+sum(is.na(M_imp))
+```
+
+## 5. Convertendo para matriz indivíduo x marcador
+
+Muitas funções de PCA, parentesco e GWAS esperam a matriz no formato:
+
+``` text
+linhas   = indivíduos/genótipos
+colunas  = marcadores SNPs
+valores  = dosagem do alelo alternativo
+```
+
+Como a matriz atual está no formato marcador x indivíduo, vamos transpor.
+
+```{r matriz-individuo-marcador}
+#Remover o que não precisamos
+rm(M)
+
+
+# Transpor: linhas = indivíduos; colunas = SNPs
+G <- t(M_imp)
+
+# Conferir dimensões
+nrow(G)  # indivíduos
+ncol(G)  # SNPs
+
+# Criar data.frame para exportação
+G_df <- as.data.frame(G, check.names = FALSE)
+G_df <- cbind(ID = rownames(G_df), G_df)
+
+head(G_df[, 1:6])
+
+#Salvando a nova matrix genotipica numerica
+write.csv(G_df,
+          file = "data/geno_numeric.csv",
+          row.names = FALSE)
+```
+
+## 6. Criando o mapa dos marcadores
+
+O mapa dos SNPs será usado para Manhattan plot, interpretação de regiões genômicas e integração com arquivos de anotação.
+
+```{r mapa-marcadores}
+map_clean <- data.frame(
+  SNP = geno$Marker,
+  Chr = geno$Chrom,
+  Pos = geno$Position,
+  stringsAsFactors = FALSE
+)
+
+head(map_clean)
+table(map_clean$Chr)
+
+#Salvando o mapa genomico (SNP, CHR, POS)
+write.csv(map_clean,
+          file = "data/map.csv",
+          row.names = FALSE)
+```
+
+## 7. Uma dica sobre a sequência das amostras
+
+~~Após muita tentativa que deu errado,~~ você vai perceber que a depender do software/pacote, os arquivos precisarão, ou não, estar com a mesma sequencia de amostras permitindo, ou não, amostras com dados fenotipicos faltantes .... Aqui iremos nos precaver, e pelo menos a sequência das amostras devem estar iguais em ambos os arquivos (fenotipo e genotipo).
+
+Nesta etapa, organizamos a planilha fenotípica. A coluna com o nome dos genótipos precisa se chamar `ID` (aqui adotado como uma forma de evitar futuras confusões) pois esse nome será usado para compatibilizar fenótipo e genótipo.
+
+```{r criar-template-fenotipo}
+#Remover o que nao vai usar
+rm(G)
+rm(geno)
+rm(M_imp)
+
+#Trazendo os fenotipos
+pheno <- read.csv("BLUEs_full_final.csv")
+
+# Padronizar o nome da coluna dos genótipos
+if ("Genotype" %in% colnames(pheno)) {
+  colnames(pheno)[colnames(pheno) == "Genotype"] <- "ID"
+}
+
+
+# Conferência mínima
+head(pheno)
+
+write.csv(pheno,
+          file = "data/phenotype.csv",
+          row.names = FALSE)
+```
+
+> **Importante:** os nomes da coluna `ID` precisam ser exatamente iguais aos nomes dos genótipos na matriz genotípica.
+
+## 8. Conferindo compatibilidade entre genótipo e fenótipo
+
+Agora conferimos se os mesmos indivíduos estão presentes na matriz genotípica e na planilha fenotípica. Em seguida, colocamos os dois objetos exatamente na mesma ordem.
+
+```{r conferir-fenotipo}
+pheno <- read.csv("data/phenotype.csv", stringsAsFactors = FALSE)
+
+# IDs em comum
+ids_common <- intersect(pheno$ID, rownames(G_df))
+length(ids_common)
+
+# IDs presentes apenas em um dos arquivos
+ids_only_pheno <- setdiff(pheno$ID, rownames(G_df))
+ids_only_geno  <- setdiff(rownames(G_df), pheno$ID)
+
+length(ids_only_pheno)
+length(ids_only_geno)
+
+# Ordenar fenótipo e genótipo na mesma ordem
+pheno2 <- pheno[match(ids_common, pheno$ID), ]
+G2 <- G_df[match(ids_common, rownames(G_df)), , drop = FALSE]
+
+# Conferência final
+all(pheno2$ID == rownames(G2))
+
+```
+
+## 9. Salvando os arquivos organizados
+
+Esses arquivos podem ser usados diretamente ou em outros scripts de GWAS.
+
+```{r salvar-arquivos-organizados}
+write.csv(G2,
+          file = "data/geno_numeric.csv",
+          row.names = FALSE)
+
+write.csv(map_clean,
+          file = "data/map.csv",
+          row.names = FALSE)
+
+write.csv(pheno2,
+          file = "data/phenotype.csv",
+          row.names = FALSE)
+
+#write.csv(geno_filt,
+#          file = "C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia2/geno_hap_imp.csv",
+#          row.names = F)
+
+```
+
+## 10. PCA com a matriz filtrada
+
+A PCA ajuda a visualizar estrutura populacional. Em GWAS, essa etapa é importante porque grupos geneticamente diferentes podem ter frequências alélicas e médias fenotípicas diferentes, gerando associações espúrias. Com o PCA, cada componente "armazena" uma porcentagem da variação genética dos individuos, permitindo ser utilizado como covariavel no modelo.
+
+```{r pca-genotipos}
+
+G2 <- read_csv("data/geno_numeric.csv")
+G2 <- metan::column_to_rownames(G2, var = "ID")
+G2 <- as.matrix(G2)
+
+# Padronizar marcadores
+G_scaled <- scale(G2, center = TRUE, scale = TRUE)
+
+# PCA
+pca <- prcomp(G_scaled)
+
+# Variância explicada
+var_exp <- summary(pca)$importance[2, 1:5] * 100
+var_exp #os dois primeiros foi considerado no Pelikan and Goldman 2025
+
+pca_df <- data.frame(
+  ID = rownames(G2),
+  PC1 = pca$x[, 1],
+  PC2 = pca$x[, 2],
+  stringsAsFactors = FALSE
+)
+
+head(pca_df)
+```
+
+```{r plot-pca-base}
+plot(pca_df$PC1, pca_df$PC2,
+     pch = 19,
+     xlab = paste0("PC1 (", round(var_exp[1], 1), "%)"),
+     ylab = paste0("PC2 (", round(var_exp[2], 1), "%)"),
+     main = "PCA baseada nos SNPs")
+```
+
+## 11. Calculando a matriz de parentesco
+
+A matriz de parentesco, ou kinship, descreve a similaridade genética entre os indivíduos. Ela pode ser usada em modelos mistos para controlar o parentesco entre genótipos.
+
+```{r kinship-vanraden}
+K <- Gmatrix(SNPmatrix = as.matrix(G2),
+             method = "VanRaden",
+             ploidy = 2
+             #, impute.method = "mean" #nao precisa, pois a matriz ja esta com os valores imputados
+             )
+
+dim(K)
+```
+
+```{r plot-kinship}
+heatmap(K)
+```
+
+```{r salvar-kinship-pca}
+write.csv(pca_df,
+          file = "data/pca.csv",
+          row.names = FALSE)
+
+write.csv(K,
+          file = "data/kinship.csv")
+```
+
+## 12. Exemplo de GWAS simples usando a matriz preparada
+
+Modelo marker-by-marker:
+
+\[ y_i = \beta\_0 + \beta\_1 SNP_i + e_i \]
+
+Nesse modelo, (\beta\_1) representa o efeito estimado do marcador sobre o fenótipo.
+
+```{r gwas-simples-funcao}
+run_gwas_lm_fast <- function(G, y, covar = NULL) {
+  n <- nrow(G)
+  m <- ncol(G)
+  
+  if (is.null(covar)) {
+    X0 <- matrix(1, nrow = n, ncol = 1)
+  } else {
+    X0 <- cbind(Intercept = 1, as.matrix(covar))
+  }
+  
+  # Projeta os dados no espaço explicado pelas covariáveis
+  H <- X0 %*% solve(crossprod(X0)) %*% t(X0)
+  
+  # Remove das respostas a parte explicada pelas covariáveis
+  ry <- as.numeric(y - H %*% y)
+  
+  # Remove dos marcadores a parte explicada pelas covariáveis
+  rG <- G - H %*% G
+  
+  # Soma de quadrados de cada marcador residualizado
+  ssx <- colSums(rG^2)
+  
+  # Estimativa do efeito de cada SNP
+  beta <- as.numeric(crossprod(ry, rG) / ssx)
+  
+  # Valores ajustados e resíduos para cada SNP
+  fitted_marker <- sweep(rG, 2, beta, FUN = "*")
+  resid <- matrix(ry, nrow = n, ncol = m) - fitted_marker
+  
+  # Graus de liberdade: n - intercepto/covariáveis - SNP testado
+  df <- n - ncol(X0) - 1
+  
+  # Erro padrão, estatística t e p-valor
+  sigma2 <- colSums(resid^2) / df
+  se <- sqrt(sigma2 / ssx)
+  tvalue <- beta / se
+  pvalue <- 2 * pt(abs(tvalue), df = df, lower.tail = FALSE)
+  
+  data.frame(
+    SNP = colnames(G),
+    Beta = beta,
+    SE = se,
+    T = tvalue,
+    P = pvalue,
+    stringsAsFactors = FALSE
+  )
+}
+```
+
+```{r rodar-gwas-simples}
+
+# Rodar GWAS sem covariáveis
+gwas_naive <- run_gwas_lm_fast(G = G2, y = as.vector(pheno2[,2]), covar = NULL)
+
+# Adicionar mapa
+gwas_naive <- merge(gwas_naive, map_clean, by = "SNP")
+
+# Ordenar por p-valor
+gwas_naive <- gwas_naive[order(gwas_naive$P), ]
+head(gwas_naive, 10)
+```
+
+## 13. GWAS ajustado por PCs
+
+Para reduzir associações espúrias causadas por estrutura populacional, podemos incluir PC1 e PC2 como covariáveis.
+
+```{r rodar-gwas-pcs}
+# Manter somente indivíduos presentes no fenótipo
+pca2 <- pca_df[match(rownames(G2), pca_df$ID), ]
+
+cov_pc <- pca2[, c("PC1", "PC2")]
+
+gwas_pc <- run_gwas_lm_fast(G = G2, y = as.vector(pheno2[,2]), covar = cov_pc)
+gwas_pc <- merge(gwas_pc, map_clean, by = "SNP")
+gwas_pc <- gwas_pc[order(gwas_pc$P), ]
+
+head(gwas_pc, 10)
+```
+
+## 14. QQ plot e Manhattan plot
+
+Esses gráficos ajudam a avaliar o comportamento dos p-valores e a visualizar as associações ao longo dos cromossomos.
+
+```{r funcoes-graficos-gwas}
+qq_plot <- function(pvalues, title = "QQ plot") {
+  pvalues <- pvalues[!is.na(pvalues)]
+  pvalues <- pvalues[pvalues > 0 & pvalues <= 1]
+  pvalues <- sort(pvalues)
+  n <- length(pvalues)
+  expected <- -log10((seq_len(n) - 0.5) / n)
+  observed <- -log10(pvalues)
+  
+  plot(expected, observed,
+       pch = 19,
+       col = rgb(0, 0, 0, 0.5),
+       xlab = "Esperado -log10(p)",
+       ylab = "Observado -log10(p)",
+       main = title)
+  abline(0, 1, lty = 2, lwd = 2)
+}
+
+prepare_manhattan <- function(gwas_df) {
+  df <- gwas_df[order(gwas_df$Chr, gwas_df$Pos), ]
+  chr_info <- aggregate(Pos ~ Chr, data = df, max)
+  chr_info <- chr_info[order(chr_info$Chr), ]
+  chr_info$offset <- c(0, cumsum(chr_info$Pos[-nrow(chr_info)] + 5000000))
+  
+  df$offset <- chr_info$offset[match(df$Chr, chr_info$Chr)]
+  df$BPcum <- df$Pos + df$offset
+  axis_df <- aggregate(BPcum ~ Chr, data = df, median)
+  
+  list(df = df, axis = axis_df)
+}
+
+manhattan_plot <- function(gwas_df, title = "Manhattan plot") {
+  man <- prepare_manhattan(gwas_df)
+  df <- man$df
+  axis_df <- man$axis
+  threshold <- -log10(0.05 / nrow(df))
+  chr_index <- as.integer(factor(df$Chr, levels = unique(df$Chr)))
+  
+  plot(df$BPcum, -log10(df$P),
+       pch = 19,
+       col = ifelse(chr_index %% 2 == 0, "gray40", "gray70"),
+       xaxt = "n",
+       xlab = "Cromossomo",
+       ylab = "-log10(p)",
+       main = title)
+  axis(1, at = axis_df$BPcum, labels = axis_df$Chr)
+  abline(h = threshold, lty = 2, lwd = 2, col = "red")
+}
+```
+
+```{r plotar-gwas}
+qq_plot(gwas_naive$P, "QQ plot - GWAS sem correção")
+
+```
+
+```{r}
+qq_plot(gwas_pc$P, "QQ plot - GWAS com PC1 + PC2")
+
+```
+
+```{r}
+manhattan_plot(gwas_naive, "Manhattan plot - sem correção")
+```
+
+```{r}
+manhattan_plot(gwas_pc, "Manhattan plot - com PC1 + PC2")
+```
+
+## 15. Fator λ de inflação
+
+QQ é abreviação de Quantile-Quantile, ou quantil-quantil. É um gráfico de diagnóstico que compara os p-valores observados com os p-valores esperados se nenhuma associação verdadeira estivesse presente.
+
+O **lambda genomic control**, geralmente representado como `lambda_GC`, resume o QQ plot em um único número. Ele mede o quanto, em média, os p-valores estão inflados ou deflacionados em relação ao esperado.
+
+Ver maiores informações em Price et al. 2010
+
+Aqui a ideia é converter cada p-valor em uma estatística qui-quadrado com 1 grau de liberdade e comparar a mediana observada com a mediana esperada sob a hipótese nula. - as abordagens nos respectivos pacotes devem ser verificadas.
+
+``` text
+lambda_GC = mediana(qui-quadrado observado) / mediana(qui-quadrado esperado)
+```
+
+Para testes de associação marker-by-marker com 1 grau de liberdade, a mediana esperada é aproximadamente:
+
+``` text
+qchisq(0.5, df = 1) = 0.4549364
+```
+
+Interpretação geral:
+
+``` text
+lambda ≈ 1      comportamento esperado
+lambda > 1      possível inflação dos p-valores
+lambda < 1      possível deflação/conservadorismo
+```
+
+Em GWAS, um lambda_GC muito alto pode indicar que o modelo não controlou bem estrutura populacional, parentesco ou outros fatores de confundimento.
+
+```{r funcoes-lambda-gwas}
+calc_lambda_gc <- function(pvalues, df_test = 1) {
+  # Garantir que os p-valores sejam numéricos
+  pvalues <- as.numeric(pvalues)
+  
+  # Remover valores ausentes, infinitos ou inválidos
+  pvalues <- pvalues[is.finite(pvalues)]
+  pvalues <- pvalues[!is.na(pvalues)]
+  pvalues <- pvalues[pvalues > 0 & pvalues <= 1]
+  
+  # Caso não haja p-valores válidos
+  if (length(pvalues) == 0) {
+    return(data.frame(
+      N_SNPs = 0,
+      Median_chisq_observed = NA_real_,
+      Median_chisq_expected = qchisq(0.5, df = df_test),
+      Lambda_GC = NA_real_
+    ))
+  }
+  
+  # Converter p-valores em estatísticas qui-quadrado
+  chisq_obs <- qchisq(pvalues, df = df_test, lower.tail = FALSE)
+  
+  # Mediana esperada sob H0
+  chisq_exp_median <- qchisq(0.5, df = df_test)
+  
+  # Lambda genomic control
+  lambda_gc <- median(chisq_obs, na.rm = TRUE) / chisq_exp_median
+  
+  data.frame(
+    N_SNPs = length(pvalues),
+    Median_chisq_observed = median(chisq_obs, na.rm = TRUE),
+    Median_chisq_expected = chisq_exp_median,
+    Lambda_GC = lambda_gc
+  )
+}
+```
+
+Agora vamos calcular o lambda para os dois modelos testados anteriormente:
+
+1.  GWAS sem correção;
+2.  GWAS ajustado por PC1 + PC2.
+
+```{r calcular-lambda-modelos}
+lambda_naive <- calc_lambda_gc(gwas_naive$P, df_test = 1)
+lambda_pc <- calc_lambda_gc(gwas_pc$P, df_test = 1)
+
+lambda_comparison <- rbind(
+  cbind(Modelo = "Sem correção", lambda_naive),
+  cbind(Modelo = "Com PC1 + PC2", lambda_pc)
+)
+
+lambda_comparison
+```
+
+Também podemos visualizar os valores de lambda em um gráfico simples.
+
+```{r grafico-lambda-modelos}
+ylim_max <- max(1.10, max(lambda_comparison$Lambda_GC, na.rm = TRUE) * 1.20)
+
+bp <- barplot(lambda_comparison$Lambda_GC,
+              names.arg = lambda_comparison$Modelo,
+              ylab = expression(lambda[GC]),
+              main = "Comparação do lambda entre modelos",
+              ylim = c(0, ylim_max),
+              col = c("gray70", "gray40"))
+
+
+```
+
+Para interpretar a comparação, observe principalmente se o lambda se aproxima de 1 após a inclusão das covariáveis.
+
+Nesse caso, os PCs ajudam a controlar parte da estrutura populacional. Porém, se o lambda continuar muito alto, pode ser necessário usar um modelo misto com matriz de parentesco, como MLM, MLMM, FarmCPU ou BLINK.
+
+## 16. Discussão da prática
+
+1.  Acabamos de rodar um LM com e sem covariável. Quais observações podem ser feitas?
+2.  Neste GWAS, seria suficiente usar apenas PCs ou seria melhor usar também kinship?
+3.  O SNP líder de um GWAS deve ser interpretado como causal automaticamente?
+4.  A análise foi bem feita? Quais limitações ainda existem?

@@ -1,0 +1,186 @@
+---
+title: "Descriptive_analysis"
+format: html
+editor: visual
+---
+
+## Dados - informações gerais do experimento / coleta de dados
+
+Feijão-comum
+
+Latice triplo 11 x 11 (k = 121)
+
+Avaliação utilizado o fluorímetro portatíl MultispeQ V2.0
+
+Coleta realizada por parcela, considerando uma avaliação do folíolo central do terço médio da planta.
+
+```{r}
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(readr)
+library(lubridate)
+
+pheno_data <- read_xlsx("Common_bean_phenotypic.xlsx")
+
+hist(pheno_data$UMID)
+hist(pheno_data$TEMP_AMB)
+hist(pheno_data$TEMP_FOLIAR)
+
+
+```
+
+## Substituindo os valores perdidos (indicados por -9)
+
+Substituindo todos os valores da base da dados:
+
+```{r}
+pheno_data[pheno_data == -9] <- NA 
+pheno_data[pheno_data == "NA"] <- NA
+
+str(pheno_data)
+```
+
+```{r}
+
+pheno_data <- pheno_data %>%
+  mutate(
+    Exp = as.factor(Exp),
+    Physiological_phase = as.factor(Physiological_phase),
+    cod_geno = as.factor(cod_geno),
+    Geno = as.factor(Geno),
+    Bloco = as.factor(Bloco),
+    Rep = as.factor(Rep),
+    read = as.factor(read),
+    
+ # Converter time e time2 para numérico
+    time_num = as.numeric(time),
+    time2_num = as.numeric(time2),
+    
+    # Converter serial do Excel para data/hora
+    datetime = as.POSIXct(time_num * 86400,
+                          origin = "1899-12-30",
+                          tz = "UTC"),
+    
+    # Extrair apenas a hora
+    hour = format(datetime, "%I:%M %p"),
+    
+    # Hora a partir da fração do dia
+    hour_from_time2 = format(as.POSIXct(time2_num * 86400,
+                                        origin = "1970-01-01",
+                                        tz = "UTC"),
+                             "%I:%M %p")
+  )
+
+str(pheno_data)
+```
+
+Resumo geral do banco de dados
+
+```{r}
+pheno_data %>%
+  summarise(
+    n_obs = n(),
+    n_exp = n_distinct(Exp),
+    n_phase = n_distinct(Physiological_phase),
+    n_genotypes = n_distinct(Geno),
+    n_blocos = n_distinct(Bloco),
+    n_reps = n_distinct(Rep),
+    n_reads = n_distinct(read)
+  )
+```
+
+É util verificar se todos od genotipos tem o memso numero de observacoes
+
+```{r}
+geno_rep <- pheno_data %>%  
+  count(Geno, Exp, Physiological_phase, name = "n_obs") %>%  
+  arrange(Geno, Exp, Physiological_phase)
+geno_rep
+```
+
+Resumo geral:
+
+```{r}
+traits <- c("UMID", "TEMP_AMB", "TEMP_FOLIAR")
+
+desc_overall <- pheno_data %>%
+  summarise(
+    across(
+      all_of(traits),
+      list(
+        n = ~sum(!is.na(.)),
+        mean = ~mean(., na.rm = TRUE),
+        sd = ~sd(., na.rm = TRUE),
+        cv = ~100 * sd(., na.rm = TRUE) / mean(., na.rm = TRUE),
+        min = ~min(., na.rm = TRUE),
+        q1 = ~quantile(., 0.25, na.rm = TRUE),
+        median = ~median(., na.rm = TRUE),
+        q3 = ~quantile(., 0.75, na.rm = TRUE),
+        max = ~max(., na.rm = TRUE)
+      ),
+      .names = "{.col}_{.fn}"
+    )
+  )
+
+desc_overall
+```
+
+```{r}
+library(dplyr)
+library(ggplot2)
+
+#Mostrando somente os valores de cada parcela
+pheno_data %>%
+  filter(Exp == "WW") %>% 
+  mutate(
+    Rep = as.factor(Rep)
+  ) %>%
+  ggplot(aes(x = coluna, y = linha, fill = TEMP_FOLIAR)) +
+  geom_tile(color = "black") +
+  geom_text(aes(label = round(TEMP_FOLIAR, 1)), size = 3) +
+  scale_y_reverse() +
+  coord_equal() +
+  facet_wrap(~ Rep) +
+  scale_fill_gradient(low = "yellow", high = "red") +
+  theme_bw(base_size = 12) +
+  labs(
+    title = "Croqui do experimento por repetição",
+    subtitle = "Valores de temperatura foliar",
+    x = "Coluna",
+    y = "Linha",
+    fill = "TEMP_FOLIAR"
+  )
+```
+
+```{r}
+# mostrando os codigos dos genotipos 
+pheno_data %>%
+  filter(Exp == "WW") %>% 
+  mutate(
+    Rep = as.factor(Rep),
+    label_plot = paste0(Geno, "\n", round(TEMP_FOLIAR, 1))
+  ) %>%
+  ggplot(aes(x = coluna, y = linha, fill = TEMP_FOLIAR)) +
+  geom_tile(color = "black") +
+  geom_text(aes(label = label_plot), size = 2.5) +
+  scale_fill_gradient(low = "yellow", high = "red") +
+  scale_y_reverse() +
+  coord_equal() +
+  facet_wrap(~ Rep) +
+  theme_bw(base_size = 12) +
+  labs(
+    title = "Croqui do experimento por repetição",
+    subtitle = "Genótipo e temperatura foliar",
+    x = "Coluna",
+    y = "Linha",
+    fill = "TEMP_FOLIAR"
+  )
+```
+
+## Tudo parece resolvido ... próximo passo?
+
+Aparentemente, tudo parece bem resolvido ... mas também parece que temperatura foliar não explica muita coisa se não tivermos uma referência.
+
+Vejamos a relação entre TEMP_FOLIAR e TEMP_AMB:

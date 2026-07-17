@@ -1,0 +1,100 @@
+###########################################
+### real data - common bean - temperatures
+##########################################
+library(readxl)
+
+pheno_data <- read_xlsx("Common_bean_phenotypic.xlsx")
+
+#Densidade dos dados
+
+hist(pheno_data$UMID)
+hist(pheno_data$TEMP_AMB)
+hist(pheno_data$TEMP_FOLIAR)
+
+
+
+pheno_data <- pheno_data %>%
+  mutate(
+    Delta_T =  TEMP_AMB - TEMP_FOLIAR
+  )
+
+
+
+
+library(dplyr)
+library(ggplot2)
+
+#Mostrando somente os valores de cada parcela
+pheno_data %>%
+  filter(Exp == "WW") %>% 
+  mutate(
+    Rep = as.factor(Rep)
+  ) %>%
+  ggplot(aes(x = coluna, y = linha, fill = Delta_T)) +
+  geom_tile(color = "black") +
+  geom_text(aes(label = round(Delta_T, 1)), size = 3) +
+  scale_y_reverse() +
+  coord_equal() +
+  facet_wrap(~ Rep) +
+  scale_fill_gradient(low = "yellow", high = "red") +
+  theme_bw(base_size = 12) +
+  labs(
+    title = "Croqui do experimento por repetição",
+    subtitle = "Valores de temperatura foliar",
+    x = "Coluna",
+    y = "Linha",
+    fill = "Delta_T"
+  )
+
+# mostrando os codigos dos genotipos 
+pheno_data %>%
+  filter(Exp == "WW") %>% 
+  mutate(
+    Rep = as.factor(Rep),
+    label_plot = paste0(Geno, "\n", round(Delta_T, 1))
+  ) %>%
+  ggplot(aes(x = coluna, y = linha, fill = Delta_T)) +
+  geom_tile(color = "black") +
+  geom_text(aes(label = label_plot), size = 2.5) +
+  scale_fill_gradient(low = "yellow", high = "red") +
+  scale_y_reverse() +
+  coord_equal() +
+  facet_wrap(~ Rep) +
+  theme_bw(base_size = 12) +
+  labs(
+    title = "Croqui do experimento por repetição",
+    subtitle = "Genótipo e temperatura foliar",
+    x = "Coluna",
+    y = "Linha",
+    fill = "Delta_T"
+  )
+
+
+
+# Correlacao
+cor.test(
+  pheno_data$TEMP_AMB,
+  pheno_data$TEMP_FOLIAR,
+  method = "pearson",
+  use = "complete.obs"
+)
+
+library(ggplot2)
+
+ggplot(pheno_data, aes(x = TEMP_AMB, y = TEMP_FOLIAR)) +
+  geom_point(size = 2.5, alpha = 0.75) +
+  geom_smooth(method = "lm", se = TRUE) +
+  theme_bw(base_size = 10) +
+  labs(
+    x = "Temperatura ambiente",
+    y = "Temperatura foliar",
+    title = "Correlação entre temperatura ambiente e temperatura foliar"
+  )
+boxplot(pheno_data$Delta_T)
+hist(pheno_data$Delta_T)
+metan::inspect(pheno_data)
+library(metan)
+outlier_check <- find_outliers(pheno_data, var = Delta_T, plots = T)
+outlier_lines <- c(56, 110, 136, 150, 152, 153, 162, 215, 237, 249, 258)
+
+pheno_data <- pheno_data[-outlier_lines, ]

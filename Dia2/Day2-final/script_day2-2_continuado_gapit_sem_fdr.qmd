@@ -1,0 +1,678 @@
+---
+title: "GWAS com GAPIT: MLM, FarmCPU e BLINK"
+format: html
+editor: visual
+---
+
+## 19. GWAS com GAPIT: MLM, FarmCPU e BLINK
+
+Até aqui, rodamos modelos lineares fixos, simples e com PCs. Agora vamos usar o `GAPIT` para comparar três abordagens mais usadas em GWAS:
+
+``` text
+MLM      = modelo misto marker-by-marker com estrutura populacional e parentesco, isto é, Q + K
+FarmCPU  = modelo multilocus que alterna modelos fixos e aleatórios para reduzir confusão entre SNP testado e parentesco
+BLINK    = modelo multilocus, geralmente mais rápido, que usa cofatores selecionados iterativamente
+
+!FarmCPU seleciona pseudo-QTNs por bins e modelo aleatório; BLINK seleciona pseudo-QTNs por LD e BIC!
+```
+
+A lógica da continuação será:
+
+``` text
+G2 + y + map_clean -> preparar arquivos no formato GAPIT -> rodar MLM/FarmCPU/BLINK -> comparar QQ, Manhattan, e SNPs líderes
+```
+
+> **Observação importante:** o formato numérico clássico do GAPIT usa genótipos codificados como 0, 1 e 2. Para espécies poliploides com dosagem 0-4, como batata tetraploide, a interpretação precisa ser feita com cautela. Para análise poliploide, o `GWASpoly` costuma ser mais apropriado. Aqui, a proposta segue a prática didática com matriz numérica aditiva e diploide.
+
+### 19.1 Instalando e carregando o GAPIT
+
+```{r instalar-carregar-gapit, eval=FALSE}
+
+# Primeira opcao:
+install.packages("remotes")
+remotes::install_github(
+  "jiabowang/GAPIT",
+  force = TRUE,
+  upgrade = "never",
+  build_vignettes = FALSE
+)
+
+# segunda opcao
+install.packages("devtools")
+devtools::install_github("jiabowang/GAPIT", force=TRUE)
+
+library(GAPIT)
+
+library(withr)
+
+# Nenhuma funcionou? a opcao agora é carregar todas as funcoes do GAPIT diretamente no ambiente R - seu R pode ficar pesado
+source("http://zzlab.net/GAPIT/gapit_functions.txt")
+```
+
+### 19.2 Preparando fenótipo, genótipo, mapa e covariáveis
+
+O GAPIT espera os principais objetos neste formato (quando utilizado matriz de marcadores numerico):
+
+``` text
+Y   = primeira coluna com o nome dos indivíduos, seguida por uma ou mais colunas fenotípicas
+GD  = primeira coluna com o nome dos indivíduos, seguida pelos SNPs em formato numérico
+GM  = três colunas: nome do SNP, cromossomo e posição
+CV  = primeira coluna com o nome dos indivíduos, seguida pelas covariáveis fixas, como PC1 e PC2
+KI  = matriz de parentesco, com a primeira coluna contendo o nome dos indivíduos
+```
+
+```{r preparar-entrada-gapit, eval=FALSE}
+# Este bloco assume que os objetos pheno2, G2 e map_clean já foram criados no tópico 9.
+# No seu script, o trait usado anteriormente foi BLUE.
+
+Y <- read.csv("C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia2/Day2-final/data/phenotype.csv")
+
+GD <- read.csv("C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia2/Day2-final/data/geno_numeric.csv")
+#GD <- metan::column_to_rownames(GD, var = "ID")
+
+GM <- read.csv("C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia2/Day2-final/data/map.csv")
+
+CV <- read.csv("C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia2/Day2-final/data/pca.csv") 
+
+KI <- read.csv("C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia2/Day2-final/data/kinship.csv")
+
+#trait_name <- "BLUE"
+
+# Garantir que só serão usados indivíduos presentes no fenótipo e no genótipo
+#gapit_ids <- intersect(Y$ID, rownames(GD))
+
+#pheno_gapit <- Y[match(gapit_ids, Y$ID), , drop = FALSE]
+#G_gapit <- GD[match(gapit_ids, rownames(GD)), , drop = FALSE]
+
+# Remover indivíduos sem fenótipo
+#keep_pheno <- !is.na(pheno_gapit[[trait_name]])
+#pheno_gapit <- pheno_gapit[keep_pheno, , drop = FALSE]
+#G_gapit <- G_gapit[keep_pheno, , drop = FALSE]
+
+# Objeto fenotípico para o GAPIT
+myY <- Y
+
+# Criar covariáveis fixas para o GAPIT
+myCV <- CV
+
+# Formato KI para o GAPIT: primeira coluna = nome dos indivíduos
+myKI <- KI
+
+#myY <- data.frame(
+#  Taxa = as.character(pheno_gapit$ID),
+#  Trait = as.numeric(pheno_gapit[[trait_name]]),
+ # stringsAsFactors = FALSE
+#)
+#colnames(myY)[2] <- trait_name
+
+# Objeto genotípico numérico para o GAPIT
+myGD <- GD
+
+#myGD <- data.frame(
+#  Taxa = rownames(G_gapit),
+ # G_gapit,
+  #check.names = FALSE
+#)
+
+# Objeto de mapa para o GAPIT
+myGM <- GM
+
+#myGM <- GM[match(colnames(G_gapit), GM$SNP), c("SNP", "Chr", "Pos")]
+#colnames(myGM) <- c("Name", "Chromosome", "Position")
+
+# GAPIT geralmente trabalha melhor com cromossomos numéricos quando possível
+myGM$Chr <- as.character(myGM$Chr)
+chr_num <- sub("^Chr0*", "", myGM$Chr, ignore.case = TRUE)
+if (all(grepl("^[0-9]+$", chr_num))) {
+  myGM$Chr <- as.integer(chr_num)
+}
+myGM$Pos <- as.numeric(myGM$Pos)
+
+```
+
+> ATENÇÃO! Como os PCs serão fornecidos manualmente em `CV`, usaremos `PCA.total = 0` no GAPIT. Se você usar `CV = myCV` e também `PCA.total = 2`, o modelo pode ficar singular porque os mesmos PCs entram duas vezes. (~~relato de quem já fez isso~~)
+
+### 19.5 Rodando MLM, FarmCPU e BLINK separadamente
+
+Rodar separadamente facilita entender a saída de cada modelo e reduz confusão nos arquivos gerados.
+
+```{r rodar-gapits-separados, eval=FALSE}
+#criando uma nova pasta para onde os resultados serao direcionados
+dir.create("results/gapit", recursive = TRUE, showWarnings = FALSE)
+  
+dir.create("results/gapit/MLM", recursive = TRUE, showWarnings = FALSE)
+withr::with_dir("results/gapit/MLM", {
+  
+  # MLM: modelo Q + K
+  myGAPIT_MLM <- GAPIT(
+    Y = myY,
+    GD = myGD,
+    GM = myGM,
+    KI = myKI, #ou Kinship.algorithm = "VanRaden",
+    CV = myCV,
+    PCA.total = 0,
+    model = "MLM",
+    file.output = TRUE
+  )
+})
+
+dir.create("results/gapit/FarmCPU", recursive = TRUE, showWarnings = FALSE)
+withr::with_dir("results/gapit/FarmCPU", {
+  # FarmCPU: modelo multilocus - lembrar que alterna entre modelos fixos e mistos, usando SNPs associados como pseudo-QTNs, utiliza bins fisicos e REML 
+  myGAPIT_FarmCPU <- GAPIT(
+    Y = myY,
+    GD = myGD,
+    GM = myGM,
+    KI = myKI,
+    CV = myCV,
+    PCA.total = 0,
+    model = "FarmCPU",
+    file.output = TRUE
+  )
+})
+
+dir.create("results/gapit/BLINK", recursive = TRUE, showWarnings = FALSE)
+withr::with_dir("results/gapit/BLINK", {
+  # BLINK:  modelo multilocus - diferente do FarmCPU alterna entre modelos fixos, considerando LD e o BIC para escolher o conjunto de pseudo-QTNs.
+  myGAPIT_BLINK <- GAPIT(
+    Y = myY,
+    GD = myGD,
+    GM = myGM,
+    CV = myCV,
+    PCA.total = 0,
+    model = "Blink",
+    file.output = TRUE
+  )
+})
+```
+
+### 19.6 Localizando e importando os resultados do GAPIT
+
+O GAPIT salva vários arquivos `.csv`, `.txt` e `.pdf`. O bloco abaixo procura automaticamente os arquivos de associação dentro de cada pasta a partir de "/results/gapit/" e padroniza as colunas principais.
+
+```{r importar-resultados-gapit, eval=FALSE}
+gapit_dir <- "results/gapit"
+
+list.files(gapit_dir, 
+           pattern = "\\.csv$|\\.txt$|\\.pdf$", 
+           full.names = T, 
+           recursive = T)
+
+#######################
+# Calcular o MAF diretamente da matriz genotípica usada no GAPIT
+#######################
+calculate_maf_gapit <- function(GD, ploidy = 2) {
+  snp_names <- colnames(GD)[-1]
+  geno <- GD[, -1, drop = FALSE]
+  
+  geno[] <- lapply(
+    geno,
+    function(x) suppressWarnings(as.numeric(as.character(x)))
+  )
+  
+  alt_freq <- vapply(
+    geno,
+    function(x) {
+      x <- x[is.finite(x) & x >= 0 & x <= ploidy]
+      if (length(x) == 0) return(NA_real_)
+      mean(x) / ploidy
+    },
+    numeric(1)
+  )
+  
+  data.frame(
+    SNP = snp_names,
+    MAF = pmin(alt_freq, 1 - alt_freq),
+    stringsAsFactors = FALSE
+  )
+}
+
+maf_gapit <- calculate_maf_gapit(myGD, ploidy = 2)
+
+#######################
+# Agora use uma funcao que procura dentro da pasta especifica de cada modelo:
+#######################
+read_gapit_gwas <- function(model_folder,
+                            model_pattern,
+                            model_label,
+                            maf_table = maf_gapit,
+                            gapit_dir = "results/gapit") {
+  
+  # Pasta específica do modelo
+  model_dir <- file.path(gapit_dir, model_folder)
+  
+  if (!dir.exists(model_dir)) {
+    stop("A pasta não existe: ", model_dir)
+  }
+  
+  # Procurar arquivos .csv dentro da pasta do modelo
+  csv_files <- list.files(
+    model_dir,
+    pattern = "\\.csv$",
+    full.names = TRUE,
+    recursive = TRUE
+  )
+  
+  if (length(csv_files) == 0) {
+    stop("Nenhum arquivo .csv encontrado na pasta: ", model_dir)
+  }
+  
+  # Priorizar o arquivo completo de resultados do modelo.
+  # Se ele não estiver disponível, usar o arquivo filtrado gerado pelo GAPIT.
+  full_files <- csv_files[
+    grepl("GAPIT\\.Association\\.GWAS_Results", basename(csv_files), ignore.case = TRUE) &
+      grepl(model_pattern, basename(csv_files), ignore.case = TRUE)
+  ]
+  
+  if (length(full_files) == 0) {
+    full_files <- csv_files[
+      grepl("GAPIT\\.Association\\.GWAS_Results", basename(csv_files), ignore.case = TRUE)
+    ]
+  }
+  
+  filter_files <- csv_files[
+    grepl("GAPIT\\.Association\\.Filter_GWAS_results", basename(csv_files), ignore.case = TRUE)
+  ]
+  
+  if (length(full_files) > 0) {
+    candidate_files <- full_files
+  } else {
+    candidate_files <- filter_files
+    
+    if (length(candidate_files) > 0) {
+      warning(
+        "O arquivo completo de resultados não foi encontrado para ",
+        model_label,
+        ". Será usado o arquivo GAPIT.Association.Filter_GWAS_results.csv."
+      )
+    }
+  }
+  
+  if (length(candidate_files) == 0) {
+    
+    cat("\nArquivos .csv encontrados em ", model_dir, ":\n", sep = "")
+    print(basename(csv_files))
+    
+    stop("Nenhum arquivo de associação encontrado para o modelo: ", model_label)
+  }
+  
+  # Se houver mais de um arquivo, usar o primeiro e avisar
+  if (length(candidate_files) > 1) {
+    message(
+      "Mais de um arquivo encontrado para ",
+      model_label,
+      ". Usando: ",
+      basename(candidate_files[1])
+    )
+  }
+  
+  file_used <- candidate_files[1]
+  
+  message("Lendo ", model_label, ": ", file_used)
+  
+  df <- read.csv(
+    file_used,
+    stringsAsFactors = FALSE,
+    check.names = FALSE
+  )
+  
+  # Identificar colunas principais
+  snp_col <- grep(
+    "^SNP$|^Name$|Marker",
+    colnames(df),
+    ignore.case = TRUE,
+    value = TRUE
+  )[1]
+  
+  chr_col <- grep(
+    "Chromosome|^Chr$|Chrom",
+    colnames(df),
+    ignore.case = TRUE,
+    value = TRUE
+  )[1]
+  
+  pos_col <- grep(
+    "Position|^Pos$|bp",
+    colnames(df),
+    ignore.case = TRUE,
+    value = TRUE
+  )[1]
+  
+  p_col <- grep(
+    "P.value|P-value|Pvalue|^P$|p.value",
+    colnames(df),
+    ignore.case = TRUE,
+    value = TRUE
+  )[1]
+  
+  maf_col <- grep(
+    "^MAF$|Minor.*Allele.*Frequency",
+    colnames(df),
+    ignore.case = TRUE,
+    value = TRUE
+  )[1]
+  
+  if (any(is.na(c(snp_col, chr_col, pos_col, p_col)))) {
+    
+    cat("\nColunas encontradas no arquivo:\n")
+    print(colnames(df))
+    
+    stop(
+      "Não consegui identificar automaticamente as colunas principais no arquivo: ",
+      basename(file_used)
+    )
+  }
+  
+  snp_values <- as.character(df[[snp_col]])
+  
+  # MAF calculado a partir de myGD e associado pelo nome do marcador
+  maf_calculated <- maf_table$MAF[
+    match(snp_values, as.character(maf_table$SNP))
+  ]
+  
+  # Caso algum marcador não seja localizado em myGD, usar o MAF do arquivo, se existir
+  maf_from_file <- rep(NA_real_, nrow(df))
+  if (!is.na(maf_col)) {
+    maf_from_file <- suppressWarnings(as.numeric(df[[maf_col]]))
+  }
+  
+  maf_final <- maf_calculated
+  maf_final[is.na(maf_final)] <- maf_from_file[is.na(maf_final)]
+  
+  # Padronizar saída
+  out <- data.frame(
+    Model = model_label,
+    SNP = snp_values,
+    Chr = df[[chr_col]],
+    Pos = as.numeric(df[[pos_col]]),
+    P = as.numeric(df[[p_col]]),
+    MAF = as.numeric(maf_final),
+    Source_file = basename(file_used),
+    stringsAsFactors = FALSE
+  )
+  
+  # Limpar p-valores inválidos
+  out <- out[
+    is.finite(out$P) &
+      out$P > 0 &
+      out$P <= 1,
+  ]
+  
+  out <- out[order(out$P), ]
+  rownames(out) <- NULL
+  
+  return(out)
+}
+
+#Agora importar cada modelo
+gwas_mlm_gapit <- read_gapit_gwas(
+  model_folder = "MLM",
+  model_pattern = "MLM",
+  model_label = "MLM_QK"
+)
+
+gwas_farmcpu_gapit <- read_gapit_gwas(
+  model_folder = "FarmCPU",
+  model_pattern = "FarmCPU",
+  model_label = "FarmCPU"
+)
+
+gwas_blink_gapit <- read_gapit_gwas(
+  model_folder = "BLINK",
+  model_pattern = "Blink|BLINK",
+  model_label = "BLINK"
+)
+
+head(gwas_mlm_gapit)
+head(gwas_farmcpu_gapit)
+head(gwas_blink_gapit)
+```
+
+### 19.7 Comparando os SNPs líderes entre os modelos
+
+```{r comparar-tops-gapit, eval=FALSE}
+gwas_all_gapit <- rbind(
+  gwas_mlm_gapit,
+  gwas_farmcpu_gapit,
+  gwas_blink_gapit
+)
+
+```
+
+### 19.8 SNPs significativos por Bonferroni
+
+```{r significativos-gapit, eval=FALSE}
+# Limiar Bonferroni
+alpha_bonf <- 0.05 / nrow(myGM)
+alpha_bonf 
+
+sig_bonf_gapit <- gwas_all_gapit[gwas_all_gapit$P <= alpha_bonf, ]
+sig_bonf_gapit <- sig_bonf_gapit[order(sig_bonf_gapit$P), ]
+
+cat("SNPs significativos por Bonferroni:", nrow(sig_bonf_gapit), "\n")
+
+write.csv(sig_bonf_gapit,
+          file = "C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia2/Day2-final/results/significant_snps_gapit_bonferroni.csv",
+          row.names = FALSE)
+```
+
+1.  O MLM reduziu o lambda em relação ao GLM com PCs?
+2.  FarmCPU e BLINK detectaram os mesmos SNPs líderes que o MLM?
+3.  Os SNPs significativos estão isolados ou formam regiões próximas no mesmo cromossomo?
+4.  O resultado é biologicamente interpretável ou parece apenas ruído estatístico?
+5.  Quais SNPs seriam priorizados para inspeção de genes candidatos?
+
+### 20. Filtrar SNPs que aparecem em pelo menos dois métodos
+
+```{r}
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+
+#------------------------------------------------------------
+# SNPs significativos que aparecem em pelo menos dois métodos
+#------------------------------------------------------------
+
+snps_2plus <- sig_bonf_gapit %>%
+  group_by(SNP) %>%
+  summarise(
+    n_methods = n_distinct(Model),
+    Methods = paste(sort(unique(Model)), collapse = ", "),
+    Chr = Chr[which.min(P)],
+    Pos = Pos[which.min(P)],
+    best_P = min(P, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(n_methods >= 2) %>%
+  arrange(best_P)
+
+snps_2plus
+
+write.csv(snps_2plus, "C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia2/Day2-final/results/significant_snps_plus.csv", row.names = FALSE)
+```
+
+### 21. Organizar os dados para os boxplots
+
+```{r}
+
+# SNPs de interesse
+snps_interest <- snps_2plus$SNP
+
+# Verificar quais estão em G2
+snps_found <- intersect(snps_interest, colnames(GD[,2:10238]))
+
+#------------------------------------------------------------
+# Preparar matriz genotípica somente com os SNPs selecionados
+#------------------------------------------------------------
+#G2 <- metan::rownames_to_column(as.data.frame(G2), var = "ID")
+
+geno_selected <- GD %>%
+  select(ID, all_of(snps_found))
+
+# Garantir que os marcadores sejam numéricos
+geno_selected <- geno_selected %>%
+  mutate(
+    across(
+      all_of(snps_found),
+      ~ as.numeric(as.character(.))
+    )
+  )
+
+#------------------------------------------------------------
+# Juntar fenótipo e genótipo
+#------------------------------------------------------------
+
+boxplot_df <- myY %>%
+  select(ID, BLUE) %>%
+  inner_join(geno_selected, by = "ID") %>%
+  pivot_longer(
+    cols = all_of(snps_found),
+    names_to = "SNP",
+    values_to = "Dosage"
+  ) %>%
+  left_join(snps_2plus, by = "SNP") %>%
+  filter(
+    !is.na(BLUE),
+    !is.na(Dosage)
+  ) %>%
+  mutate(
+    Dosage = factor(Dosage, levels = c(0, 1, 2)),
+    SNP_label = paste0(
+      SNP,
+      "\n",
+      Methods,
+      "\nChr", Chr, ":", Pos
+    )
+  )
+
+head(boxplot_df)
+
+## plottando os boxplots
+p_shared_snps <- ggplot(
+  boxplot_df,
+  aes(x = Dosage, y = BLUE)
+) +
+  geom_boxplot(outlier.shape = NA) +
+  geom_jitter(
+    width = 0.15,
+    alpha = 0.5,
+    size = 1.5
+  ) +
+  facet_wrap(~ SNP_label, scales = "free_x") +
+  theme_bw() +
+  labs(
+    x = "Allele dosage",
+    y = " Total dissolved solids (TDS)",
+    title = "Significant SNPs"
+  )
+
+p_shared_snps
+
+```
+
+### Vamos criar uma função para plotar qualquer marca #curiosidade
+
+```{r}
+plot_snp_boxplot <- function(snp_name,
+                             geno_df,
+                             pheno_df,
+                             trait = "BLUE",
+                             id_col = "ID") {
+  
+  #----------------------------------------------------------
+  # 1. Verificar se a marca existe
+  #----------------------------------------------------------
+  
+  if (!snp_name %in% colnames(geno_df)) {
+    stop("A marca ", snp_name, " não foi encontrada em geno_df.")
+  }
+  
+  if (!id_col %in% colnames(geno_df)) {
+    stop("A coluna de ID não foi encontrada em geno_df.")
+  }
+  
+  if (!id_col %in% colnames(pheno_df)) {
+    stop("A coluna de ID não foi encontrada em pheno_df.")
+  }
+  
+  if (!trait %in% colnames(pheno_df)) {
+    stop("A característica ", trait, " não foi encontrada em pheno_df.")
+  }
+  
+  #----------------------------------------------------------
+  # 2. Selecionar ID + SNP
+  #----------------------------------------------------------
+  
+  snp_df <- geno_df %>%
+    select(
+      ID = all_of(id_col),
+      Dosage = all_of(snp_name)
+    ) %>%
+    mutate(
+      Dosage = as.numeric(as.character(Dosage))
+    )
+  
+  #----------------------------------------------------------
+  # 3. Juntar fenótipo + genótipo
+  #----------------------------------------------------------
+  
+  plot_df <- pheno_df %>%
+    select(
+      ID = all_of(id_col),
+      Trait = all_of(trait)
+    ) %>%
+    inner_join(snp_df, by = "ID") %>%
+    filter(
+      !is.na(Trait),
+      !is.na(Dosage)
+    ) %>%
+    mutate(
+      Dosage = factor(Dosage, levels = sort(unique(Dosage)))
+    )
+  
+  #----------------------------------------------------------
+  # 4. Resumo por classe genotípica
+  #----------------------------------------------------------
+  
+  summary_df <- plot_df %>%
+    group_by(Dosage) %>%
+    summarise(
+      n = n(),
+      mean = mean(Trait, na.rm = TRUE),
+      sd = sd(Trait, na.rm = TRUE),
+      median = median(Trait, na.rm = TRUE),
+      .groups = "drop"
+    )
+  
+  print(summary_df)
+  
+  #----------------------------------------------------------
+  # 5. Boxplot
+  #----------------------------------------------------------
+  
+  p <- ggplot(plot_df, aes(x = Dosage, y = Trait)) +
+    geom_boxplot(outlier.shape = NA) +
+    geom_jitter(
+      width = 0.15,
+      alpha = 0.6,
+      size = 1.8
+    ) +
+    theme_bw() +
+    labs(
+      title = paste0("Boxplot for SNP: ", snp_name),
+      x = "Allele dosage / genotypic class",
+      y = trait
+    )
+  
+  return(p)
+}
+
+#testing in a marker with 45% of effect
+plot_snp_boxplot(
+  snp_name = "Chr07_57824948",
+  geno_df = myGD,
+  pheno_df = myY,
+  trait = "BLUE",
+  id_col = "ID"
+)
+```

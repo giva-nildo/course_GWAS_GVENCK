@@ -1,0 +1,275 @@
+---
+title: "Anotação gênica"
+author: "Givanildo Rodrigues da Silva"
+format: html
+editor: visual
+---
+
+## 1. Importar os resultados
+
+Os SNPs significativos foram obtidos na etapa anterior
+
+```{r}
+file1 <- read.csv("C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia2/data/significant_snps_gapit_bonferroni.csv") 
+
+
+```
+
+## 2. Estimar o decaimento de LD e definir o tamanho da janela
+
+Os autores determinaram o tamanho do bloco de ligação como a distância genômica em que a curva de LD intercepta r² = 0.1. Essa janela será usada para definir QTLs e buscar genes candidatos.
+
+```{r}
+data_gwaspoly <- read.GWASpoly(
+  ploidy = 2,
+  pheno.file = "C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia2/Day2-final/data/phenotype.csv",
+  geno.file = "C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia2/geno_dia2.csv",
+  format = "numeric",
+  n.traits = 1,
+  delim = ","
+)
+
+data_gwaspoly
+
+p_gwaspoly <- LD.plot(
+  data = data_gwaspoly,
+  max.pair = 10000,
+  dof = 8,
+  max.loci = NULL,
+  position = "bp"
+)
+
+p_gwaspoly
+
+gb <- ggplot_build(p_gwaspoly)
+
+candidate_layers <- gb$data[
+  sapply(gb$data, function(z) all(c("x", "y") %in% names(z)))
+]
+
+ld_curve_gwaspoly <- candidate_layers[[which.max(sapply(candidate_layers, nrow))]]
+
+r2.line <- 0.1
+
+ld_decay_distance_gwaspoly <- ld_curve_gwaspoly$x[
+  which.min(abs(ld_curve_gwaspoly$y - r2.line))
+]
+
+```
+
+Verificando o a janela
+
+```{r}
+ld_decay_distance_gwaspoly
+
+```
+
+Plotando como em Pelikan and Goldman, 2025
+
+```{r}
+#like in the Pelikan and Goldman 2025
+p_gwaspoly + xlim(0,10)
+
+p_gwaspoly +
+  geom_hline(
+    yintercept = r2.line,
+    linetype = "dashed"
+  ) +
+  geom_vline(
+    xintercept = ld_decay_distance_gwaspoly,
+    linetype = "dotted"
+  ) +
+  coord_cartesian(xlim = c(0, 10))
+```
+
+## 3. Realizando a anotação gênica
+
+Podemos chamar as regiões significativas indicadas anteriormente. Além disso, percebemos a significancia e efeito da marca identificada no Chr02.
+
+```{r}
+# 
+snps_2plus <- read_csv("C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia2/Day2-final/results/significant_snps_plus.csv")
+```
+
+Ja definimos o tamanho das janelas
+
+```{r}
+ld_decay_distance_gwaspoly #0.65165
+
+#Vamos expressar em Kb
+window_bp <- 650000
+
+# ------------------------------------------------------------
+# 3. Criar janelas genômicas dos SNPs significativos
+# ------------------------------------------------------------
+
+qtl_windows <- snps_2plus %>%
+  mutate(
+    Chr_name = sprintf("Chr%02d", Chr),
+    
+    window_start = pmax(Pos - window_bp, 1),
+    window_end   = Pos + window_bp,
+    
+    # formato BED usa start 0-based
+    window_start0 = window_start - 1,
+    
+    QTL_ID = paste0("QTL_", row_number())
+  ) %>%
+  select(
+    QTL_ID,
+    SNP,
+    n_methods,
+    Methods,
+    Chr_name,
+    Pos,
+    best_P,
+    window_start,
+    window_end,
+    window_start0
+  )
+
+qtl_windows
+
+```
+
+## 4. Salvar as janelas em BED
+
+```{r}
+# ------------------------------------------------------------
+# 4. Salvar janelas em formato BED
+# ------------------------------------------------------------
+
+out_dir <- "C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia3/results/gene_annotation_R"
+
+dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+
+qtl_windows_bed <- qtl_windows %>%
+  select(
+    Chr_name,
+    window_start0,
+    window_end,
+    QTL_ID,
+    SNP,
+    best_P
+  )
+
+write_tsv(
+  qtl_windows_bed,
+  file.path(out_dir, "qtl_windows_from_significant_snps.bed"),
+  col_names = FALSE
+)
+```
+
+## 5. Ler o arquivo de genes anotados
+
+Arquivo de genes
+
+```{r}
+gene_file <- "C:/Users/givan/OneDrive/Área de Trabalho/Repositorios/GWAS_course/Dia3/W357B_Bevul_liftoff_genes_chr_rename_only.bed"
+
+genes <- read_tsv(
+  gene_file,
+  col_names = c(
+    "gene_chr",
+    "gene_start0",
+    "gene_end",
+    "gene_id",
+    "score",
+    "gene_strand",
+    "original_scaffold",
+    "original_gene_start0",
+    "original_gene_end",
+    "gene_attributes"
+  ),
+  show_col_types = FALSE
+) %>%
+  mutate(
+    gene_start = gene_start0 + 1,
+    original_gene_start = original_gene_start0 + 1,
+    gene_midpoint = (gene_start + gene_end) / 2
+  )
+
+genes %>%
+  select(gene_chr, gene_start, gene_end, gene_id, gene_strand) %>%
+  head()
+```
+
+## 6. Realizar a anotação janela x genes
+
+```{r}
+# ------------------------------------------------------------
+# 6. Encontrar genes dentro das janelas dos SNPs
+# ------------------------------------------------------------
+
+candidate_genes <- qtl_windows %>%
+  inner_join(
+    genes,
+    by = c("Chr_name" = "gene_chr")
+  ) %>%
+  filter(
+    gene_start0 < window_end,
+    gene_end > window_start0
+  ) %>%
+  mutate(
+    distance_gene_mid_to_SNP = abs(gene_midpoint - Pos)
+  ) %>%
+  arrange(
+    QTL_ID,
+    distance_gene_mid_to_SNP
+  )
+
+candidate_genes %>% # a tabela de anotação gênica dos SNPs significativos
+  select(
+    QTL_ID,
+    SNP,
+    Chr_name,
+    Pos,
+    window_start,
+    window_end,
+    gene_id,
+    gene_start,
+    gene_end,
+    distance_gene_mid_to_SNP
+  )
+
+# Somente organizando a tabela final dos genes
+candidate_genes_clean <- candidate_genes %>%
+  select(
+    QTL_ID,
+    SNP,
+    n_methods,
+    Methods,
+    best_P,
+    Chr_name,
+    Pos,
+    window_start,
+    window_end,
+    gene_id,
+    gene_start,
+    gene_end,
+    gene_strand,
+    distance_gene_mid_to_SNP,
+    original_scaffold,
+    original_gene_start,
+    original_gene_end,
+    gene_attributes
+  )
+
+candidate_genes_clean
+
+```
+
+Preparar os genes para o Phytozome, lembrando que o gene destacado no Artigo (Pelikan and Goldman, 205) é Bevul.2G176300
+
+```{r}
+candidate_gene_ids <- candidate_genes_clean %>%
+  distinct(gene_id) %>%
+  arrange(gene_id)
+
+write_lines(
+  candidate_gene_ids$gene_id,
+  file.path(out_dir, "candidate_Bevul_gene_ids.txt")
+)
+
+candidate_gene_ids
+```

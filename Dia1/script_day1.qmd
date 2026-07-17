@@ -1,0 +1,475 @@
+---
+title: "Descriptive_analysis"
+format: html
+editor: visual
+---
+
+## Exploratory Descriptive Analysis
+
+## Dados - informações gerais do experimento / coleta de dados
+
+Feijão-comum
+
+Lattice triplo 11 x 11 (K= 121)
+
+Avaliação utilizado o fluorímetro portatíl MultispeQ V2.0
+
+Coleta realizada por parcela, considerando uma avaliação do folíolo central do terço médio da planta.
+
+```{r}
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(readr)
+library(lubridate)
+
+pheno_data <- read_xlsx("Common_bean_phenotypic.xlsx")
+
+hist(pheno_data$UMID)
+hist(pheno_data$TEMP_AMB)
+hist(pheno_data$TEMP_FOLIAR)
+
+
+```
+
+## Substituindo por NA os valores perdidos (indicados por -9)
+
+Substituindo todos os valores da base da dados:
+
+```{r}
+pheno_data[pheno_data == -9] <- NA 
+str(pheno_data)
+```
+
+Vamos copiar "linha" e "coluna"
+
+```{r}
+pheno_data$row <- pheno_data$linha_model 
+pheno_data$column <- pheno_data$coluna_model
+```
+
+Convertendo para fator o que for necessário
+
+```{r}
+
+pheno_data <- pheno_data %>%
+  mutate(
+    Geno = as.factor(Geno),
+    Bloco = as.factor(Bloco),
+    Rep = as.factor(Rep),
+    read = as.factor(read)
+)
+str(pheno_data)
+```
+
+Resumo geral do banco de dados
+
+```{r}
+pheno_data %>%
+  summarise(
+    n_obs = n(),
+    n_genotypes = n_distinct(Geno),
+    n_blocos = n_distinct(Bloco),
+    n_reps = n_distinct(Rep),
+    n_reads = n_distinct(read)
+  )
+```
+
+É util verificar se todos os genotipos tem o mesmo numero de observacoes
+
+```{r}
+geno_rep <- pheno_data %>%  
+  count(Geno, name = "n_obs") %>%  
+  arrange(Geno)
+geno_rep
+```
+
+Resumo geral:
+
+```{r}
+traits <- c("UMID", "TEMP_AMB", "TEMP_FOLIAR")
+
+desc_overall <- pheno_data %>%
+  summarise(
+    across(
+      all_of(traits),
+      list(
+        n = ~sum(!is.na(.)),
+        mean = ~mean(., na.rm = TRUE),
+        sd = ~sd(., na.rm = TRUE),
+        cv = ~100 * sd(., na.rm = TRUE) / mean(., na.rm = TRUE),
+        min = ~min(., na.rm = TRUE),
+        q1 = ~quantile(., 0.25, na.rm = TRUE),
+        median = ~median(., na.rm = TRUE),
+        q3 = ~quantile(., 0.75, na.rm = TRUE),
+        max = ~max(., na.rm = TRUE)
+      ),
+      .names = "{.col}_{.fn}"
+    )
+  )
+
+desc_overall
+```
+
+Convenhamos que em formato de tabela fica dificil identificar adequadamente qualquer valor suspeito. Vamos verificar os valores de TEMP_AMB no croqui:
+
+```{r}
+library(dplyr)
+library(ggplot2)
+
+#Mostrando somente os valores de cada parcela
+pheno_data %>%
+  filter(Exp == "WW") %>% 
+  mutate(
+    Rep = as.factor(Rep)
+  ) %>%
+  ggplot(aes(x = coluna, y = linha, fill = TEMP_AMB)) +
+  geom_tile(color = "black") +
+  geom_text(aes(label = round(TEMP_AMB, 1)), size = 3) +
+  scale_y_reverse() +
+  coord_equal() +
+  facet_wrap(~ Rep) +
+  scale_fill_gradient(low = "yellow", high = "red") +
+  theme_bw(base_size = 12) +
+  labs(
+    title = "Croqui do experimento por repetição",
+    subtitle = "Valores de temperatura ambiente",
+    x = "Coluna",
+    y = "Linha",
+    fill = "TEMP_AMB"
+  )
+```
+
+Vamos ver agora a TEMP_FOLIAR ...
+
+```{r}
+# mostrando os codigos dos genotipos 
+pheno_data %>%
+  filter(Exp == "WW") %>% 
+  mutate(
+    Rep = as.factor(Rep),
+    label_plot = paste0(Geno, "\n", round(TEMP_FOLIAR, 1))
+  ) %>%
+  ggplot(aes(x = coluna, y = linha, fill = TEMP_FOLIAR)) +
+  geom_tile(color = "black") +
+  geom_text(aes(label = label_plot), size = 2.5) +
+  scale_fill_gradient(low = "yellow", high = "red") +
+  scale_y_reverse() +
+  coord_equal() +
+  facet_wrap(~ Rep) +
+  theme_bw(base_size = 12) +
+  labs(
+    title = "Croqui do experimento por repetição",
+    subtitle = "Genótipo e temperatura foliar",
+    x = "Coluna",
+    y = "Linha",
+    fill = "TEMP_FOLIAR"
+  )
+```
+
+## Tudo parece resolvido ... próximo passo?
+
+Aparentemente, tudo parece bem resolvido ... mas também parece que temperatura foliar não explica muita coisa se não tivermos uma referência.
+
+Vejamos a relação entre TEMP_FOLIAR e TEMP_AMB:
+
+```{r}
+cor.test(
+  pheno_data$TEMP_AMB,
+  pheno_data$TEMP_FOLIAR,
+  method = "pearson",
+  use = "complete.obs"
+)
+
+```
+
+Plotando o grafico para mostrar a relação entre TEMP_AMB e TEMP_FOLIAR
+
+```{r}
+ggplot(pheno_data, aes(x = TEMP_AMB, y = TEMP_FOLIAR)) +
+  geom_point(size = 2.5, alpha = 0.75) +
+  geom_smooth(method = "lm", se = TRUE) +
+  theme_bw(base_size = 10) +
+  labs(
+    x = "Temperatura ambiente",
+    y = "Temperatura foliar",
+    title = "Relação entre temperatura ambiente e temperatura foliar"
+  )
+```
+
+Vamos derivar um trait, o "delta" (TEMP_AMB-TEMP_FOLIAR)
+
+```{r}
+pheno_data <- pheno_data %>%
+  mutate(
+    Delta_T =  TEMP_AMB - TEMP_FOLIAR
+  )
+
+hist(pheno_data$Delta_T)
+boxplot(pheno_data$Delta_T)
+```
+
+```{r}
+
+library(metan)
+find_outliers(pheno_data, var = Delta_T, plots = T)
+```
+
+Faz sentido isso ser outliers??
+
+```{r}
+# mostrando os genotipos e os valores de Delta_T
+pheno_data %>%
+  filter(Exp == "WW") %>% 
+  mutate(
+    Rep = as.factor(Rep),
+    label_plot = paste0(Geno, "\n", round(Delta_T, 1))
+  ) %>%
+  ggplot(aes(x = coluna, y = linha, fill = Delta_T)) +
+  geom_tile(color = "black") +
+  geom_text(aes(label = label_plot), size = 2.5) +
+  scale_fill_gradient(low = "yellow", high = "red") +
+  scale_y_reverse() +
+  coord_equal() +
+  facet_wrap(~ Rep) +
+  theme_bw(base_size = 12) +
+  labs(
+    title = "Croqui do experimento por repetição",
+    subtitle = "Genótipo e Delta_T",
+    x = "Coluna",
+    y = "Linha",
+    fill = "Delta_T"
+  )
+```
+
+Os valores não parecem adequados. Vou considerar remover os respectivos valores.
+
+```{r}
+library(dplyr)
+outlier_lines <- c(6, 120, 156 ,185 ,187 ,201 ,212, 213, 223 ,264, 285)
+
+pheno_data_clean <- pheno_data %>% #New pheno data cleaned
+  mutate(
+    row_id = row_number(),
+    Delta_T_original = Delta_T,
+    outlier_Delta_T = row_id %in% outlier_lines,
+    Delta_T = if_else(outlier_Delta_T, NA_real_, Delta_T)
+  )
+
+#plotando novamente O croqui:
+pheno_data_clean %>%
+  filter(Exp == "WW") %>% 
+  mutate(
+    Rep = as.factor(Rep),
+    label_plot = paste0(Geno, "\n", round(Delta_T, 1))
+  ) %>%
+  ggplot(aes(x = coluna, y = linha, fill = Delta_T)) +
+  geom_tile(color = "black") +
+  geom_text(aes(label = label_plot), size = 2.5) +
+  scale_fill_gradient(low = "yellow", high = "red") +
+  scale_y_reverse() +
+  coord_equal() +
+  facet_wrap(~ Rep) +
+  theme_bw(base_size = 12) +
+  labs(
+    title = "Croqui do experimento por repetição",
+    subtitle = "Genótipo e Delta_T",
+    x = "Coluna",
+    y = "Linha",
+    fill = "Delta_T"
+  )
+```
+
+```{r}
+hist(pheno_data_clean$Delta_T)
+```
+
+# Obtendo os valores fenotípicos ajustados
+
+Látice triplo 11x11
+
+Geralmente utilizados em experimentos com um grande número de tratamentos.
+
+É um delineamento pertencente ao grupo de delineamentos chamados "square lattice", onde blocos (k), tratamentos (k\^2). Nesse caso, parcialmente balanceado, uma vez que o número de repetições não é k+1 (balanceado).
+
+```{r}
+pheno_data_clean <- pheno_data_clean %>% 
+  filter(!is.na(Delta_T))
+```
+
+Agora temos o 15 .. deve ser retirado, pois não há repetição do mesmo, aqui iremos somente retirá-los.
+
+Vamos ver novamente:
+
+```{r}
+geno_rep <- pheno_data_clean %>%  
+  count(Geno, name = "n_obs") %>%  
+  arrange(Geno)
+geno_rep
+```
+
+Infelizmente podemos perceber que não há repetição para alguns genotipos. Buscando seguir minimamente o delineamento e manter repetições dos genótipos para uma boa estimativa dos valores genotipicos/ajuste das médias. Iremos remove-los.
+
+```{r}
+#removendo os genotipos sem repetições
+
+library(dplyr)
+
+pheno_data_clean <- pheno_data_clean %>%
+  group_by(Geno) %>%
+  filter(n_distinct(Rep[!is.na(Delta_T)]) > 1) %>%
+  ungroup()
+
+# Vamos verificar novamente o numero de repeticoes por genotipo
+geno_rep <- pheno_data_clean %>%  
+  count(Geno, name = "n_obs") %>%  
+  arrange(Geno)
+geno_rep
+```
+
+Ajustando alguns modelos:
+
+```{r}
+library(lme4, verbose = F)
+
+pheno_data_clean <- pheno_data_clean %>%
+  mutate(
+    Geno = as.factor(Geno),
+    Bloco = as.factor(Bloco),
+    Rep = as.factor(Rep),
+    linha = as.factor(linha),
+    coluna = as.factor(coluna)
+  )
+
+# lembrar que o bloco incompleto esta aninhando a repetição (1|Rep:Bloco)
+
+m0 <- lmer(
+  Delta_T ~ (1|Rep) +
+    Geno,
+  data = pheno_data_clean,
+  REML = F)
+
+m1 <- lmer(
+  Delta_T ~ Rep + (1 | Rep:Bloco) + 
+    Geno,
+  data = pheno_data_clean,
+  REML = F)
+
+models <- list(
+  m0_DBC = m0,
+  m1_lattice = m1
+)
+
+compare_models <- data.frame(
+  model = names(models),
+  AIC = sapply(models, AIC),
+  BIC = sapply(models, BIC),
+  logLik = sapply(models, logLik),
+  npar = sapply(models, function(x) attr(logLik(x), "df")),
+  singular = sapply(models, isSingular)
+) %>%
+  mutate(
+    delta_AIC = AIC - min(AIC),
+    delta_BIC = BIC - min(BIC)
+  ) %>%
+  arrange(BIC)
+
+compare_models
+
+
+```
+
+Os melhores ajustes
+
+```{r}
+library(lmerTest, verbose = T)
+m1 <- lmer(
+  Delta_T ~ Rep + (1 | Rep:Bloco) + 
+    Geno,
+  data = pheno_data_clean,
+  REML = T)
+
+ranova(m1)
+anova(m1)
+summary(m1)
+```
+
+Visualizando o ajuste do modelo m1
+
+```{r}
+par(mfrow = c(1, 2))
+
+plot(fitted(m1), resid(m1),
+     xlab = "Valores ajustados",
+     ylab = "Resíduos")
+abline(h = 0, lty = 2)
+
+qqnorm(resid(m1))
+qqline(resid(m1))
+
+par(mfrow = c(1, 1))
+
+
+
+```
+
+```{r}
+m0 <- lmer(
+  Delta_T ~ (1|Rep) +
+    Geno,
+  data = pheno_data_clean,
+  REML = F)
+
+ranova(m0)
+anova(m0)
+
+par(mfrow = c(1, 2))
+
+plot(fitted(m3), resid(m3),
+     xlab = "Valores ajustados",
+     ylab = "Resíduos")
+abline(h = 0, lty = 2)
+
+qqnorm(resid(m3))
+qqline(resid(m3))
+
+par(mfrow = c(1, 1))
+```
+
+## **E agora, cadê o GWAS? Cadê minha tese**
+
+A ausência de significância para **Geno** não proíbe o GWAS, mas indica que o trait pode ter baixa variação genética detectável. Portanto, o GWAS terá baixa potência e maior risco de encontrar associações fracas, instáveis ou falsas.
+
+O teste de Geno no modelo misto pergunta se há diferença média entre genótipos após corrigir por Rep, Bloco, linha, coluna etc. Já o GWAS testa se marcadores específicos explicam parte da variação fenotípica. Portanto, são perguntas diferentes. Em alguns casos, um trait pode não apresentar forte significância genotípica global, mas ainda conter algum sinal localizado, principalmente se houver um QTL de maior efeito ou se o teste de genótipos teve baixa potência.
+
+Entretanto, a potência do GWAS depende fortemente do tamanho da população, frequência alélica, tamanho de efeito e herdabilidade do trait. Portanto, traits com baixa herdabilidade ou baixa repetibilidade tendem a gerar GWAS com pouco poder para detectar associações reais.
+
+**Um exemplo favorável** <https://doi.org/10.1093/jxb/erz527>
+
+Arroz usando temperatura de dossel sob seca. Nesse caso, a temperatura do dossel apresentou relação com produtividade e altura, houve maior herdabilidade sob estresse, e o GWAS detectou um QTL no cromossomo 3. O estudo também mostrou que sob condição controle a herdabilidade foi baixa e não houve associações significativas, enquanto sob seca a variação genética foi mais evidente
+
+**Um exemplo desfavorável** <https://www.nature.com/articles/s44383-025-00010-8>
+
+Estudo em soja sob estresse térmico, a temperatura do dossel foi descartada da análise de predição genômica porque o efeito genotípico não foi significativo. Esse é um exemplo direto de uma decisão parecida com a sua: quando o trait térmico não apresenta variação genotípica detectável, ele pode não ser útil como alvo principal de análise genômica.
+
+Podemos verificar a variancia genetica e a herdabilidade desse trait nesse período vegetativo.
+
+```{r}
+m1 <- lmer(
+  Delta_T ~ Rep + (1 | Rep:Bloco) +
+    (1|Geno),
+  data = pheno_data_clean,
+  REML = T)
+
+vc <- as.data.frame(VarCorr(m1))
+
+Vg <- vc$vcov[vc$grp == "Geno"]
+Ve <- vc$vcov[vc$grp == "Residual"]
+
+H2 <- Vg / (Vg + Ve / mean(geno_rep$n_obs)) #Herdabilidade em nivel de media genotipica
+
+H2
+```
+
+**Minha recomendação:** voltar aos slides.
